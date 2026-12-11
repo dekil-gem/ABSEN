@@ -6,16 +6,34 @@ const SHEETS = {
   Pengaturan: ['Pengaturan', 'Nilai']
 };
 
+const DEFAULT_SETTINGS = [
+  ['Nama Sekolah', 'SEKOLAH SAYA'],
+  ['Tahun Ajaran', '2025/2026'],
+  ['Warna Utama', '#2875d2'],
+  ['Teks Kartu', 'Kartu wajib dibawa setiap hari'],
+  ['Template WhatsApp', 'Halo, {nama} tercatat {status} pada {tanggal} pukul {waktu}. Salam, {sekolah}'],
+  ['Koneksi WhatsApp', 'Manual — petugas menekan tombol kirim']
+];
+
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('HADIRIN')
     .addItem('Buka aplikasi absensi', 'showSidebar')
-    .addItem('Siapkan sheet aplikasi', 'setupSheets')
+    .addItem('Siapkan / perbaiki sheet', 'setupSheets')
+    .addItem('Cek kesiapan aplikasi', 'checkInstallation')
     .addToUi();
+}
+
+function onInstall() {
+  onOpen();
+  setupSheets();
 }
 
 function showSidebar() {
   setupSheets();
-  const html = HtmlService.createHtmlOutputFromFile('Index').setTitle('HADIRIN — Absensi Sekolah');
+  const html = HtmlService.createHtmlOutputFromFile('Index')
+    .setTitle('HADIRIN — Absensi Sekolah')
+    .setWidth(1120)
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
   SpreadsheetApp.getUi().showSidebar(html);
 }
 
@@ -23,6 +41,7 @@ function doGet() {
   setupSheets();
   return HtmlService.createHtmlOutputFromFile('Index')
     .setTitle('HADIRIN — Absensi Sekolah')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
@@ -31,24 +50,44 @@ function setupSheets() {
   Object.keys(SHEETS).forEach(name => {
     let sheet = ss.getSheetByName(name);
     if (!sheet) sheet = ss.insertSheet(name);
-    if (sheet.getLastRow() === 0) {
-      sheet.getRange(1, 1, 1, SHEETS[name].length).setValues([SHEETS[name]]);
-      sheet.setFrozenRows(1);
-      sheet.getRange(1, 1, 1, SHEETS[name].length).setFontWeight('bold').setBackground('#102b46').setFontColor('#ffffff');
-      sheet.autoResizeColumns(1, SHEETS[name].length);
-    }
+    const headers = SHEETS[name];
+    if (sheet.getMaxColumns() < headers.length) sheet.insertColumnsAfter(sheet.getMaxColumns(), headers.length - sheet.getMaxColumns());
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sheet.setFrozenRows(1);
+    sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold').setBackground('#102b46').setFontColor('#ffffff');
+    sheet.autoResizeColumns(1, headers.length);
   });
   const settings = ss.getSheetByName('Pengaturan');
-  if (settings.getLastRow() === 1) {
-    settings.getRange(2, 1, 5, 2).setValues([
-      ['Nama Sekolah', 'SEKOLAH SAYA'],
-      ['Tahun Ajaran', '2025/2026'],
-      ['Warna Utama', '#2875d2'],
-      ['Teks Kartu', 'Kartu wajib dibawa setiap hari'],
-      ['Template WhatsApp', 'Halo, {nama} tercatat {status} pada {tanggal} pukul {waktu}. Salam, {sekolah}']
-    ]);
-  }
+  const existing = settings.getLastRow() > 1 ? settings.getRange(2, 1, settings.getLastRow() - 1, 2).getValues() : [];
+  const existingKeys = existing.map(row => String(row[0]));
+  const missing = DEFAULT_SETTINGS.filter(row => !existingKeys.includes(row[0]));
+  if (settings.getLastRow() === 1) settings.getRange(2, 1, DEFAULT_SETTINGS.length, 2).setValues(DEFAULT_SETTINGS);
+  else if (missing.length) settings.getRange(settings.getLastRow() + 1, 1, missing.length, 2).setValues(missing);
+  setupPhoneFormatting_(ss.getSheetByName('Murid'));
+  setupPhoneFormatting_(ss.getSheetByName('Guru'));
+  setupAbsensiFormatting_(ss.getSheetByName('Absensi'));
   return 'Sheet aplikasi siap digunakan.';
+}
+
+function setupPhoneFormatting_(sheet) {
+  if (sheet && sheet.getMaxRows() > 1) sheet.getRange(2, 4, Math.max(sheet.getMaxRows() - 1, 1)).setNumberFormat('@');
+}
+
+function setupAbsensiFormatting_(sheet) {
+  if (sheet && sheet.getMaxRows() > 1) {
+    sheet.getRange(2, 1, Math.max(sheet.getMaxRows() - 1, 1)).setNumberFormat('dd/mm/yyyy hh:mm:ss');
+    sheet.getRange(2, 8, Math.max(sheet.getMaxRows() - 1, 1)).setNumberFormat('@');
+  }
+}
+
+function checkInstallation() {
+  setupSheets();
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const missing = Object.keys(SHEETS).filter(name => !ss.getSheetByName(name));
+  const peopleCount = getAppData().people.length;
+  const message = 'Pemeriksaan selesai.\n\nSheet siap: ' + (missing.length ? 'tidak — ' + missing.join(', ') : 'ya') + '\nWarga sekolah terdaftar: ' + peopleCount + '\nPenyimpanan: Google Spreadsheet\nWhatsApp: Manual/tautan siap-kirim\n\nPengiriman otomatis memerlukan WhatsApp Business API.';
+  SpreadsheetApp.getUi().alert('HADIRIN — Cek kesiapan', message, SpreadsheetApp.getUi().ButtonSet.OK);
+  return message;
 }
 
 function getAppData() {
@@ -59,7 +98,8 @@ function getAppData() {
     attendance: readObjects_(ss.getSheetByName('Absensi')),
     logs: readObjects_(ss.getSheetByName('LogAktivitas')).reverse().slice(0, 100),
     settings: readSettings_(ss.getSheetByName('Pengaturan')),
-    timezone: ss.getSpreadsheetTimeZone()
+    timezone: ss.getSpreadsheetTimeZone(),
+    ready: true
   };
 }
 
@@ -67,7 +107,7 @@ function readPeople_(sheet, type) {
   if (sheet.getLastRow() < 2) return [];
   return sheet.getRange(2, 1, sheet.getLastRow() - 1, 4).getValues()
     .filter(r => r[0] !== '')
-    .map(r => ({ id: String(r[0]), name: String(r[1]), className: String(r[2] || ''), phone: normalizePhone_(r[3]), type }));
+    .map(r => ({ id: String(r[0]).trim(), name: String(r[1]).trim(), className: String(r[2] || '').trim(), phone: normalizePhone_(r[3]), type }));
 }
 
 function readObjects_(sheet) {
@@ -90,19 +130,19 @@ function readSettings_(sheet) {
 function savePerson(person) {
   setupSheets();
   const type = person.type === 'teacher' ? 'teacher' : 'student';
-  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(type === 'student' ? 'Murid' : 'Guru');
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(type === 'student' ? 'Murid' : 'Guru');
   const id = String(person.id || '').trim();
   const name = String(person.name || '').trim();
   const className = String(person.className || '').trim();
   const phone = normalizePhone_(person.phone);
   if (!id || !name) throw new Error('ID dan nama wajib diisi.');
+  if (!/^[A-Za-z0-9._-]{2,30}$/.test(id)) throw new Error('ID hanya boleh memakai huruf, angka, titik, strip, atau garis bawah (2–30 karakter).');
   if (phone && !/^\d{10,15}$/.test(phone)) throw new Error('Nomor WhatsApp harus 10–15 digit, contoh 6281234567890.');
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
   const other = ss.getSheetByName(type === 'student' ? 'Guru' : 'Murid');
   if (findPersonRow_(other, id)) throw new Error('ID sudah digunakan oleh warga sekolah lain.');
   const row = findPersonRow_(sheet, id);
-  const values = [[id, name, className, phone]];
-  if (row) sheet.getRange(row, 1, 1, 4).setValues(values); else sheet.appendRow(values[0]);
+  sheet.getRange(row || sheet.getLastRow() + 1, 1, 1, 4).setValues([[id, name, className, phone]]);
   logActivity_(row ? 'Data diperbarui' : 'Data ditambahkan', name + ' (' + id + ').');
   return getAppData();
 }
@@ -144,9 +184,7 @@ function recordAttendance(rawCode) {
     sheet.appendRow([now, dateText, person.id, person.name, person.type === 'student' ? 'Murid' : 'Guru', person.className, 'Hadir', person.phone]);
     logActivity_('Scan kehadiran', person.name + ' (' + person.id + ') tercatat hadir.');
     return { duplicate: false, person, record: { waktu: timeText, tanggal: dateText, status: 'Hadir' } };
-  } finally {
-    lock.releaseLock();
-  }
+  } finally { lock.releaseLock(); }
 }
 
 function saveSettings(settings) {
@@ -156,7 +194,8 @@ function saveSettings(settings) {
     ['Tahun Ajaran', settings.schoolYear || ''],
     ['Warna Utama', settings.accent || '#2875d2'],
     ['Teks Kartu', settings.cardText || ''],
-    ['Template WhatsApp', settings.template || '']
+    ['Template WhatsApp', settings.template || ''],
+    ['Koneksi WhatsApp', 'Manual — petugas menekan tombol kirim']
   ];
   sheet.getRange(2, 1, values.length, 2).setValues(values);
   logActivity_('Pengaturan diperbarui', 'Identitas sekolah, tampilan, atau template pesan diperbarui.');

@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <style>
+    *{box-sizing:border-box}body{margin:0;padding:20px;background:#f5f8fc;color:#172b3e;font:13px Arial,sans-serif}.card{background:#fff;border:1px solid #e6ebf0;border-radius:12px;padding:20px;box-shadow:0 6px 24px #102b4610}h1{font-size:20px;margin:0 0 7px;color:#102b46}.muted{color:#758596;font-size:12px;line-height:1.55}.field{display:block;font-size:12px;font-weight:bold;margin:17px 0 7px;color:#465b70}select,input[type=file]{width:100%;padding:10px;border:1px solid #dce4ec;border-radius:7px;background:white;font-size:12px}input[type=file]{margin-top:7px}.hint{background:#eff6fd;border-radius:8px;padding:12px;margin:14px 0;font-size:11px;line-height:1.65;color:#526c83}.hint code{background:#e2edf8;padding:2px 4px;border-radius:3px}.actions{display:flex;gap:8px;margin-top:15px;flex-wrap:wrap}button{border:0;border-radius:7px;padding:10px 14px;background:#2875d2;color:white;font-size:12px;font-weight:bold;cursor:pointer}button.secondary{background:#eef2f6;color:#4e6276}button:disabled{opacity:.5;cursor:wait}.status{margin-top:14px;padding:12px;border-radius:7px;background:#f5f7f9;font-size:11px;line-height:1.6;display:none}.status.show{display:block}.status.error{background:#fff0ef;color:#a3413c}.status.success{background:#ecf8f2;color:#176d52}.preview{max-height:230px;overflow:auto;margin-top:12px;border:1px solid #e7edf2;border-radius:7px;display:none}.preview table{border-collapse:collapse;width:100%;font-size:10px}.preview th,.preview td{text-align:left;padding:7px;border-bottom:1px solid #edf0f3;white-space:nowrap}.preview th{background:#f6f8fa;color:#617388;position:sticky;top:0}.foot{font-size:10px;color:#8b98a5;margin-top:13px}.progress{height:5px;background:#e8eef4;border-radius:5px;margin-top:10px;display:none}.progress i{height:100%;width:35%;display:block;background:#2875d2;border-radius:5px;animation:move 1s infinite alternate}@keyframes move{to{width:95%}}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>Import data dari Excel</h1>
+    <p class="muted">Pilih file Excel dari komputer/HP. Data akan ditambahkan ke sheet Google Sheets, tanpa CSV.</p>
+
+    <label class="field" for="personType">Jenis data</label>
+    <select id="personType"><option value="student">Murid</option><option value="teacher">Guru / staf</option></select>
+
+    <label class="field" for="excelFile">File Excel (.xlsx, .xls, .xlsm)</label>
+    <input id="excelFile" type="file" accept=".xlsx,.xls,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel">
+
+    <div class="hint"><b>Format kolom pada baris pertama:</b><br>
+      Wajib: <code>ID</code> dan <code>Nama</code>.<br>
+      Murid: <code>Kelas</code> dan <code>WhatsApp Orang Tua</code>.<br>
+      Guru: <code>Jabatan / Mapel</code> dan <code>WhatsApp</code>.<br>
+      Nama kolom seperti <code>NIS</code>, <code>NISN</code>, <code>Nama Lengkap</code>, <code>No WA</code>, dan <code>No HP</code> juga dikenali. Isi data dimulai dari baris kedua di sheet pertama.
+    </div>
+
+    <div class="actions"><button id="previewButton" class="secondary" type="button">Pilih & pratinjau Excel</button><button id="importButton" type="button" disabled>Import ke Google Sheets</button></div>
+    <div class="progress" id="progress"><i></i></div>
+    <div class="status" id="status"></div>
+    <div class="preview" id="preview"></div>
+    <p class="foot">ID yang sudah ada pada jenis data yang sama akan diperbarui. ID yang sama pada tipe lain dan baris tidak valid akan dilewati. Maksimal 3.000 baris per import.</p>
+  </main>
+<script>
+  let parsedRows=[];
+  const $=s=>document.querySelector(s);
+  function showStatus(message,kind=''){const e=$('#status');e.className='status show '+kind;e.innerHTML=message;}
+  function normalizeHeader(value){return String(value||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]/g,'');}
+  function mapHeaders(headers){
+    const aliases={id:['id','nis','nisn','nip','nomorinduk','nomorinduksiswa','studentid','teacherid'],name:['nama','namalengkap','name','fullname'],className:['kelas','rombel','kelasrombel','jabatan','mapel','matapelajaran','jabatanmapel','kelasjabatan'],phone:['whatsapporangtua','whatsappwali','whatsapp','nowa','nomorwa','nomorwhatsapp','nohportuasiswa','nohportua','nohp','telepon','teleponorangtua','kontak']};
+    const normalized=headers.map(normalizeHeader), result={};
+    Object.keys(aliases).forEach(key=>{const index=normalized.findIndex(h=>aliases[key].includes(h));if(index>=0)result[key]=index;});
+    if(result.id===undefined||result.name===undefined)throw new Error('Kolom wajib tidak ditemukan. Tambahkan header ID (atau NIS/NISN/NIP) dan Nama pada baris pertama.');
+    return result;
+  }
+  function cellText(value){return value===null||value===undefined?'':String(value).trim();}
+  function previewFile(){
+    const file=$('#excelFile').files[0];
+    if(!file){showStatus('Pilih file Excel terlebih dahulu.','error');return;}
+    if(file.size>10*1024*1024){showStatus('Ukuran file maksimal 10 MB.','error');return;}
+    if(!window.XLSX){showStatus('Library pembaca Excel tidak berhasil dimuat. Periksa koneksi internet, lalu buka ulang aplikasi.','error');return;}
+    $('#previewButton').disabled=true;showStatus('Membaca file Excel…');
+    const reader=new FileReader();
+    reader.onerror=()=>{showStatus('File tidak dapat dibaca. Coba pilih file Excel yang lain.','error');$('#previewButton').disabled=false;};
+    reader.onload=e=>{
+      try{
+        const workbook=XLSX.read(e.target.result,{type:'array',cellDates:false});
+        if(!workbook.SheetNames.length)throw new Error('Workbook tidak memiliki sheet.');
+        const sheet=workbook.Sheets[workbook.SheetNames[0]];
+        const matrix=XLSX.utils.sheet_to_json(sheet,{header:1,defval:'',raw:false});
+        if(matrix.length<2)throw new Error('Sheet pertama hanya berisi header atau kosong.');
+        const indexes=mapHeaders(matrix[0]);
+        parsedRows=matrix.slice(1).map(row=>({id:cellText(row[indexes.id]),name:cellText(row[indexes.name]),className:indexes.className===undefined?'':cellText(row[indexes.className]),phone:indexes.phone===undefined?'':cellText(row[indexes.phone])})).filter(row=>row.id||row.name||row.className||row.phone);
+        if(!parsedRows.length)throw new Error('Tidak ditemukan baris data setelah header.');
+        if(parsedRows.length>3000)throw new Error('File berisi '+parsedRows.length+' baris data. Batasnya 3.000; silakan pecah file.');
+        const sample=parsedRows.slice(0,8);
+        $('#preview').innerHTML='<table><thead><tr><th>ID</th><th>Nama</th><th>Kelas/Jabatan</th><th>WhatsApp</th></tr></thead><tbody>'+sample.map(r=>'<tr><td>'+escapeHtml(r.id)+'</td><td>'+escapeHtml(r.name)+'</td><td>'+escapeHtml(r.className)+'</td><td>'+escapeHtml(r.phone)+'</td></tr>').join('')+'</tbody></table>';
+        $('#preview').style.display='block';$('#importButton').disabled=false;
+        showStatus('Pratinjau siap: '+parsedRows.length+' baris data dari sheet “'+escapeHtml(workbook.SheetNames[0])+'”. Pastikan jenis data dan kolom sudah benar sebelum import.','success');
+      }catch(err){parsedRows=[];$('#preview').style.display='none';$('#importButton').disabled=true;showStatus(escapeHtml(err.message||String(err)),'error');}
+      finally{$('#previewButton').disabled=false;}
+    };
+    reader.readAsArrayBuffer(file);
+  }
+  function escapeHtml(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+  function importFile(){
+    if(!parsedRows.length)return showStatus('Pilih dan pratinjau file terlebih dahulu.','error');
+    const type=$('#personType').value;
+    if(!confirm('Import '+parsedRows.length+' baris sebagai '+(type==='student'?'data murid':'data guru/staf')+'? ID yang sudah ada pada tipe sama akan diperbarui.'))return;
+    $('#importButton').disabled=true;$('#previewButton').disabled=true;$('#progress').style.display='block';showStatus('Mengimpor data ke Google Sheets…');
+    google.script.run.withSuccessHandler(result=>{
+      $('#progress').style.display='none';$('#previewButton').disabled=false;
+      let message='<b>Import selesai.</b><br>Ditambahkan: '+result.added+'<br>Diperbarui: '+result.updated+'<br>Dilewati: '+result.skipped;
+      if(result.errors&&result.errors.length)message+='<br><br><b>Baris yang perlu diperiksa:</b><br>'+result.errors.map(escapeHtml).join('<br>')+(result.skipped>result.errors.length?'<br>…dan '+(result.skipped-result.errors.length)+' baris lainnya.':'');
+      showStatus(message,result.skipped?'':'success');
+      if(result.skipped)$('#importButton').disabled=false;
+      else{$('#importButton').disabled=true;parsedRows=[];$('#preview').style.display='none';$('#excelFile').value='';}
+    }).withFailureHandler(error=>{$('#progress').style.display='none';$('#previewButton').disabled=false;$('#importButton').disabled=false;showStatus(escapeHtml(error.message||String(error)),'error');}).importPeopleFromExcel(parsedRows,type);
+  }
+  $('#previewButton').addEventListener('click',previewFile);
+  $('#importButton').addEventListener('click',importFile);
+  $('#excelFile').addEventListener('change',()=>{$('#importButton').disabled=true;parsedRows=[];$('#preview').style.display='none';});
+</script>
+</body>
+</html>

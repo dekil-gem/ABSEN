@@ -18,6 +18,8 @@ const DEFAULT_SETTINGS = [
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('HADIRIN')
     .addItem('Buka aplikasi absensi', 'showSidebar')
+    .addItem('Import data dari Excel', 'showExcelImport')
+    .addSeparator()
     .addItem('Siapkan / perbaiki sheet', 'setupSheets')
     .addItem('Cek kesiapan aplikasi', 'checkInstallation')
     .addToUi();
@@ -35,6 +37,15 @@ function showSidebar() {
     .setWidth(1120)
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
   SpreadsheetApp.getUi().showSidebar(html);
+}
+
+function showExcelImport() {
+  setupSheets();
+  const html = HtmlService.createHtmlOutputFromFile('ExcelImport')
+    .setWidth(620)
+    .setHeight(700)
+    .setTitle('Import data warga sekolah dari Excel');
+  SpreadsheetApp.getUi().showModalDialog(html, 'Import data dari Excel');
 }
 
 function doGet() {
@@ -142,9 +153,74 @@ function savePerson(person) {
   const other = ss.getSheetByName(type === 'student' ? 'Guru' : 'Murid');
   if (findPersonRow_(other, id)) throw new Error('ID sudah digunakan oleh warga sekolah lain.');
   const row = findPersonRow_(sheet, id);
-  sheet.getRange(row || sheet.getLastRow() + 1, 1, 1, 4).setValues([[id, name, className, phone]]);
+  sheet.getRange(row || sheet.getLastRow() + 1, 1, 1, 4).setValues([[id, safeCellText_(name), safeCellText_(className), phone]]);
   logActivity_(row ? 'Data diperbarui' : 'Data ditambahkan', name + ' (' + id + ').');
   return getAppData();
+}
+
+/** Import Excel rows that have already been parsed in the browser. Existing IDs of the same type are updated. */
+function importPeopleFromExcel(rows, type) {
+  setupSheets();
+  if (!Array.isArray(rows) || !rows.length) throw new Error('File Excel tidak berisi baris data.');
+  if (rows.length > 3000) throw new Error('Maksimal 3.000 baris per proses import. Bagi file menjadi beberapa bagian.');
+  if (type !== 'student' && type !== 'teacher') throw new Error('Pilih tipe data murid atau guru.');
+
+  const lock = LockService.getDocumentLock();
+  lock.waitLock(30000);
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const target = ss.getSheetByName(type === 'student' ? 'Murid' : 'Guru');
+    const other = ss.getSheetByName(type === 'student' ? 'Guru' : 'Murid');
+    const targetRows = target.getLastRow() > 1 ? target.getRange(2, 1, target.getLastRow() - 1, 4).getValues() : [];
+    const existing = new Map();
+    targetRows.forEach((row, i) => { if (row[0] !== '') existing.set(String(row[0]).trim().toLowerCase(), i + 2); });
+    const otherIds = new Set(readPeople_(other, type === 'student' ? 'teacher' : 'student').map(p => p.id.toLowerCase()));
+    const seen = new Set();
+    const updates = [];
+    const inserts = [];
+    const errors = [];
+    let skipped = 0;
+
+    rows.forEach((raw, index) => {
+      const line = index + 2;
+      const id = String(raw && raw.id != null ? raw.id : '').trim();
+      const name = String(raw && raw.name != null ? raw.name : '').trim();
+      const className = String(raw && raw.className != null ? raw.className : '').trim();
+      const phone = normalizePhone_(raw && raw.phone);
+      const problems = [];
+      if (!id) problems.push('ID kosong');
+      else if (!/^[A-Za-z0-9._-]{2,30}$/.test(id)) problems.push('ID harus 2–30 karakter: huruf, angka, titik, _ atau -');
+      if (!name) problems.push('nama kosong');
+      if (phone && !/^\d{10,15}$/.test(phone)) problems.push('nomor WA harus 10–15 digit dengan kode negara');
+      const key = id.toLowerCase();
+      if (id && seen.has(key)) problems.push('ID duplikat di file');
+      if (id && otherIds.has(key)) problems.push('ID sudah dipakai tipe warga sekolah lain');
+      if (problems.length) {
+        skipped++;
+        if (errors.length < 50) errors.push('Baris ' + line + ' (' + (id || 'tanpa ID') + '): ' + problems.join(', '));
+        return;
+      }
+      seen.add(key);
+      const values = [id, safeCellText_(name), safeCellText_(className), phone];
+      if (existing.has(key)) updates.push({ row: existing.get(key), values });
+      else inserts.push(values);
+    });
+
+    updates.forEach(item => target.getRange(item.row, 1, 1, 4).setValues([item.values]));
+    if (inserts.length) target.getRange(target.getLastRow() + 1, 1, inserts.length, 4).setValues(inserts);
+    setupPhoneFormatting_(target);
+    const added = inserts.length;
+    const updated = updates.length;
+    logActivity_('Import Excel', (type === 'student' ? 'Murid' : 'Guru') + ': ' + added + ' ditambahkan, ' + updated + ' diperbarui, ' + skipped + ' dilewati.');
+    return { added, updated, skipped, errors, total: rows.length };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function safeCellText_(value) {
+  const text = String(value == null ? '' : value).trim();
+  return /^[=+@]/.test(text) ? "'" + text : text;
 }
 
 function deletePerson(id, type) {
